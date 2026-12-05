@@ -65,7 +65,8 @@ pub(crate) struct FontInfo {
 }
 
 pub(crate) struct DirectXRenderer {
-    hwnd: HWND,
+    /// `None` when rendering offscreen into a plain texture instead of a window's swap chain.
+    hwnd: Option<HWND>,
     atlas: Arc<DirectXAtlas>,
     devices: Option<DirectXRendererDevices>,
     resources: Option<DirectXResources>,
@@ -104,8 +105,8 @@ pub(crate) struct DirectXRendererDevices {
 }
 
 struct DirectXResources {
-    // Direct3D rendering objects
-    swap_chain: IDXGISwapChain1,
+    // Direct3D rendering objects. Offscreen renderers have no swap chain.
+    swap_chain: Option<IDXGISwapChain1>,
     render_target: Option<ID3D11Texture2D>,
     render_target_view: Option<ID3D11RenderTargetView>,
 
@@ -151,7 +152,6 @@ impl PathResources {
 }
 
 struct ColorTarget {
-    #[expect(dead_code)]
     texture: ID3D11Texture2D,
     target: Option<ID3D11RenderTargetView>,
     source: Option<ID3D11ShaderResourceView>,
@@ -284,8 +284,9 @@ impl DirectXRenderer {
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
 
-        let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
-            .context("Creating DirectX resources")?;
+        let resources =
+            DirectXResources::new(&devices, 1, 1, Some(hwnd), disable_direct_composition)
+                .context("Creating DirectX resources")?;
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
@@ -297,13 +298,13 @@ impl DirectXRenderer {
             let composition = DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)
                 .context("Creating DirectComposition")?;
             composition
-                .set_swap_chain(&resources.swap_chain)
+                .set_swap_chain(resources.swap_chain.as_ref().unwrap())
                 .context("Setting swap chain for DirectComposition")?;
             Some(composition)
         };
 
         Ok(DirectXRenderer {
-            hwnd,
+            hwnd: Some(hwnd),
             atlas,
             devices: Some(devices),
             resources: Some(resources),
@@ -318,6 +319,49 @@ impl DirectXRenderer {
             path_rasterization_vertices: Vec::new(),
             path_sprites: Vec::new(),
         })
+    }
+
+    /// Creates a renderer that draws into an offscreen texture, see [`Self::render_target`].
+    pub(crate) fn new_offscreen(directx_devices: &DirectXDevices) -> Result<Self> {
+        let devices = DirectXRendererDevices::new(directx_devices, true)
+            .context("Creating DirectX devices")?;
+        let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
+        let resources = DirectXResources::new(&devices, 1, 1, None, true)
+            .context("Creating DirectX resources")?;
+        let globals = DirectXGlobalElements::new(&devices.device)
+            .context("Creating DirectX global elements")?;
+        let pipelines = DirectXRenderPipelines::new(&devices.device)
+            .context("Creating DirectX render pipelines")?;
+
+        Ok(DirectXRenderer {
+            hwnd: None,
+            atlas,
+            devices: Some(devices),
+            resources: Some(resources),
+            globals,
+            pipelines,
+            direct_composition: None,
+            font_info: Self::get_font_info(),
+            width: 1,
+            height: 1,
+            skip_draws: false,
+            active_render_target: None,
+            path_rasterization_vertices: Vec::new(),
+            path_sprites: Vec::new(),
+        })
+    }
+
+    /// The texture the last frame was rendered into. For offscreen renderers it holds the
+    /// finished frame after [`Self::draw`] returns.
+    pub(crate) fn render_target(&self) -> Option<&ID3D11Texture2D> {
+        self.resources.as_ref()?.render_target.as_ref()
+    }
+
+    pub(crate) fn device_removed_reason(&self) -> windows::core::Result<()> {
+        match self.devices.as_ref() {
+            Some(devices) => unsafe { devices.device.GetDeviceRemovedReason() },
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -375,13 +419,21 @@ impl DirectXRenderer {
 
     #[inline]
     fn present(&mut self) -> Result<()> {
-        let result = unsafe {
-            self.resources
-                .as_ref()
-                .expect("resources missing")
-                .swap_chain
-                .Present(0, DXGI_PRESENT(0))
+        let Some(swap_chain) = self
+            .resources
+            .as_ref()
+            .expect("resources missing")
+            .swap_chain
+            .as_ref()
+        else {
+            // Nothing else submits an offscreen frame to the GPU, so a consumer reading the
+            // texture from another device would see stale contents.
+            if let Some(devices) = &self.devices {
+                unsafe { devices.device_context.Flush() };
+            }
+            return Ok(());
         };
+        let result = unsafe { swap_chain.Present(0, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")
     }
 
@@ -433,13 +485,14 @@ impl DirectXRenderer {
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectXRenderPipelines")?;
 
-        let direct_composition = if disable_direct_composition {
-            None
-        } else {
-            let composition =
-                DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
-            composition.set_swap_chain(&resources.swap_chain)?;
-            Some(composition)
+        let direct_composition = match (self.hwnd, resources.swap_chain.as_ref()) {
+            (Some(hwnd), Some(swap_chain)) if !disable_direct_composition => {
+                let composition =
+                    DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), hwnd)?;
+                composition.set_swap_chain(swap_chain)?;
+                Some(composition)
+            }
+            _ => None,
         };
 
         self.atlas
@@ -717,7 +770,6 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn render_to_image(
         &mut self,
         scene: &Scene,
@@ -813,17 +865,18 @@ impl DirectXRenderer {
         // The app might have moved to a monitor that's attached to a different graphics device.
         // When a graphics device is removed or reset, the desktop resolution often changes, resulting in a window size change.
         // But here we just return the error, because we are handling device lost scenarios elsewhere.
-        unsafe {
-            resources
-                .swap_chain
-                .ResizeBuffers(
-                    BUFFER_COUNT as u32,
-                    width,
-                    height,
-                    RENDER_TARGET_FORMAT,
-                    DXGI_SWAP_CHAIN_FLAG(0),
-                )
-                .context("Failed to resize swap chain")?;
+        if let Some(swap_chain) = resources.swap_chain.as_ref() {
+            unsafe {
+                swap_chain
+                    .ResizeBuffers(
+                        BUFFER_COUNT as u32,
+                        width,
+                        height,
+                        RENDER_TARGET_FORMAT,
+                        DXGI_SWAP_CHAIN_FLAG(0),
+                    )
+                    .context("Failed to resize swap chain")?;
+            }
         }
 
         resources.recreate_resources(devices, width, height)?;
@@ -1488,22 +1541,28 @@ impl DirectXResources {
         devices: &DirectXRendererDevices,
         width: u32,
         height: u32,
-        hwnd: HWND,
+        hwnd: Option<HWND>,
         disable_direct_composition: bool,
     ) -> Result<Self> {
-        let swap_chain = if disable_direct_composition {
-            create_swap_chain(&devices.dxgi_factory, &devices.device, hwnd, width, height)?
-        } else {
-            create_swap_chain_for_composition(
+        let swap_chain = match hwnd {
+            None => None,
+            Some(hwnd) if disable_direct_composition => Some(create_swap_chain(
+                &devices.dxgi_factory,
+                &devices.device,
+                hwnd,
+                width,
+                height,
+            )?),
+            Some(_) => Some(create_swap_chain_for_composition(
                 &devices.dxgi_factory,
                 &devices.device,
                 width,
                 height,
-            )?
+            )?),
         };
 
         let (render_target, render_target_view, viewport) =
-            create_resources(devices, &swap_chain, width, height)?;
+            create_resources(devices, swap_chain.as_ref(), width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
         Ok(Self {
             swap_chain,
@@ -1524,7 +1583,7 @@ impl DirectXResources {
         height: u32,
     ) -> Result<()> {
         let (render_target, render_target_view, viewport) =
-            create_resources(devices, &self.swap_chain, width, height)?;
+            create_resources(devices, self.swap_chain.as_ref(), width, height)?;
         self.render_target = Some(render_target);
         self.render_target_view = render_target_view;
         // Intermediate textures are size-dependent and recreated lazily if a later scene needs
@@ -2122,7 +2181,7 @@ fn create_swap_chain(
 #[inline]
 fn create_resources(
     devices: &DirectXRendererDevices,
-    swap_chain: &IDXGISwapChain1,
+    swap_chain: Option<&IDXGISwapChain1>,
     width: u32,
     height: u32,
 ) -> Result<(
@@ -2130,8 +2189,13 @@ fn create_resources(
     Option<ID3D11RenderTargetView>,
     D3D11_VIEWPORT,
 )> {
-    let (render_target, render_target_view) =
-        create_render_target_and_its_view(swap_chain, &devices.device)?;
+    let (render_target, render_target_view) = match swap_chain {
+        Some(swap_chain) => create_render_target_and_its_view(swap_chain, &devices.device)?,
+        None => {
+            let target = create_color_target(&devices.device, width, height)?;
+            (target.texture, target.target)
+        }
+    };
     let viewport = set_viewport(&devices.device_context, width as f32, height as f32);
     Ok((render_target, render_target_view, viewport))
 }

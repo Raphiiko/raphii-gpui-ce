@@ -44,11 +44,18 @@ pub(crate) struct DirectXDevices {
 
 impl DirectXDevices {
     pub(crate) fn new() -> Result<Self> {
+        Self::new_preferring_adapter(None)
+    }
+
+    /// Like [`Self::new`], but tries the adapter at `preferred_adapter` (an `EnumAdapters` index)
+    /// before falling back to the first compatible one.
+    pub(crate) fn new_preferring_adapter(preferred_adapter: Option<u32>) -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
             get_dxgi_factory(debug_layer_available).context("Creating DXGI factory")?;
         let (adapter, device, device_context, feature_level) =
-            get_adapter(&dxgi_factory, debug_layer_available).context("Getting DXGI adapter")?;
+            get_adapter(&dxgi_factory, preferred_adapter, debug_layer_available)
+                .context("Getting DXGI adapter")?;
         match feature_level {
             D3D_FEATURE_LEVEL_11_1 => {
                 log::info!("Created device with Direct3D 11.1 feature level.")
@@ -101,6 +108,7 @@ fn get_dxgi_factory(debug_layer_available: bool) -> Result<IDXGIFactory6> {
 #[inline]
 fn get_adapter(
     dxgi_factory: &IDXGIFactory6,
+    preferred_adapter: Option<u32>,
     debug_layer_available: bool,
 ) -> Result<(
     IDXGIAdapter1,
@@ -108,9 +116,15 @@ fn get_adapter(
     ID3D11DeviceContext,
     D3D_FEATURE_LEVEL,
 )> {
-    for adapter_index in 0.. {
+    for adapter_index in preferred_adapter.into_iter().chain(0..) {
         let adapter: IDXGIAdapter1 = match unsafe { dxgi_factory.EnumAdapters(adapter_index) } {
             Ok(adapter) => adapter.cast()?,
+            Err(error)
+                if error.code() == DXGI_ERROR_NOT_FOUND
+                    && Some(adapter_index) == preferred_adapter =>
+            {
+                continue;
+            }
             Err(error) if error.code() == DXGI_ERROR_NOT_FOUND => break,
             Err(error) => return Err(error.into()),
         };
