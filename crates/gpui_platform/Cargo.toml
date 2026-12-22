@@ -13,7 +13,9 @@ workspace = true
 path = "src/gpui_platform.rs"
 
 [features]
-default = []
+default = ["windows-manifest"]
+# Hosts that embed an app manifest of their own turn this off.
+windows-manifest = ["gpui/windows-manifest"]
 bench-support = [
   "gpui/bench-support",
   "gpui_apple/bench-support",
@@ -58,8 +60,7 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_wgpu = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-gpui_windows.workspace = true
-gpui = { workspace = true, features = ["windows-manifest"] }
+gpui_windows = { path = "../gpui_windows", version = "0.4.0", package = "gpui_ce_windows", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 gpui_linux.workspace = true
