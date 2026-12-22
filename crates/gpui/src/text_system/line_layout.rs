@@ -481,6 +481,9 @@ pub struct ShapedGlyph {
     /// The glyph origin, relative to the start of its visual line.
     pub position: Point<Pixels>,
 
+    /// The byte index in the source text of the cluster this glyph belongs to.
+    pub index: usize,
+
     /// Whether the glyph is a color emoji, which paints through the emoji path.
     pub is_emoji: bool,
 }

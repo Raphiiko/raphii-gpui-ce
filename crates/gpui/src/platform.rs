@@ -1698,6 +1698,7 @@ mod tests {
                 glyphs.push(ShapedGlyph {
                     id: glyph_id,
                     position: point(position, Pixels::ZERO),
+                    index: idx,
                     is_emoji: glyph_id.0 == 2,
                 });
 

@@ -224,6 +224,19 @@ impl TextSystem {
         self.read_metrics(font_id, |metrics| metrics.descent(font_size))
     }
 
+    /// Returns the height of capital letters at `font_size`.
+    pub fn cap_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
+        self.read_metrics(font_id, |metrics| metrics.cap_height(font_size))
+    }
+
+    /// Returns the font that resolved to `id`, if [`Self::resolve_font`] returned it.
+    pub fn get_font_for_id(&self, id: FontId) -> Option<Font> {
+        self.font_ids_by_font
+            .read()
+            .iter()
+            .find_map(|(font, font_id)| (font_id.as_ref().ok() == Some(&id)).then(|| font.clone()))
+    }
+
     /// Returns the height of lowercase `x` at `font_size`.
     pub fn x_height(&self, font_id: FontId, font_size: Pixels) -> Pixels {
         self.read_metrics(font_id, |metrics| metrics.x_height(font_size))

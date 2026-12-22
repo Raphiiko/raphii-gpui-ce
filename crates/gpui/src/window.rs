@@ -1011,6 +1011,16 @@ impl Hitbox {
         self.id.is_hovered(window)
     }
 
+    /// Checks if `position` is over the hitbox in the last drawn frame, whatever the last input
+    /// was. [`Self::is_hovered`] is false while the user types.
+    pub fn is_hovered_at(&self, position: Point<Pixels>, window: &Window) -> bool {
+        window
+            .rendered_frame
+            .hit_test(position)
+            .iter_hovered()
+            .contains(&self.id)
+    }
+
     /// Checks if the hitbox contains the mouse and should handle scroll events. Typically this
     /// should only be used when handling `ScrollWheelEvent`, and otherwise `is_hovered` should be
     /// used. See the documentation of `Hitbox::is_hovered` for details about this distinction.
@@ -4056,7 +4066,7 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         paint: impl FnOnce(&mut Self) -> R,
@@ -4585,6 +4595,18 @@ impl Window {
         corner_smoothing: f32,
         filters: &[Filter],
     ) {
+        self.paint_faded_backdrop_filter(bounds, corner_radii, corner_smoothing, filters, 1.0);
+    }
+
+    /// [`Self::paint_backdrop_filter`], with the blurred content blended in at `opacity`.
+    pub fn paint_faded_backdrop_filter(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        corner_smoothing: f32,
+        filters: &[Filter],
+        opacity: f32,
+    ) {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
@@ -4604,7 +4626,7 @@ impl Window {
             corner_radii: corner_radii.scale(scale_factor),
             corner_smoothing: corner_smoothing.clamp(0.0, 1.0),
             filters,
-            opacity: 1.0,
+            opacity: opacity.clamp(0.0, 1.0),
         });
     }
 

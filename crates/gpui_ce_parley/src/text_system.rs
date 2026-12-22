@@ -2161,6 +2161,7 @@ impl ParleyTextSystem {
             let mut text_top = -text_metrics.ascent - leading;
             let mut text_bottom = text_metrics.descent + leading;
 
+            let mut run_glyphs = (usize::MAX, 0);
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
                     let PositionedLayoutItem::InlineBox(inline_box) = item else {
@@ -2229,6 +2230,19 @@ impl ParleyTextSystem {
                     continue;
                 }
 
+                // A shaped run is split into one glyph run per style, in visual order.
+                if run_glyphs.0 != run.index() {
+                    run_glyphs = (run.index(), 0);
+                }
+                let indices = run
+                    .visual_clusters()
+                    .flat_map(|cluster| {
+                        let index = prepared.map.source_index(cluster.text_range().start);
+                        cluster.glyphs().map(move |_| index)
+                    })
+                    .skip(run_glyphs.1);
+                run_glyphs.1 += glyph_run.glyphs().count();
+
                 let glyphs = {
                     let font_instances = self.font_instances.read();
                     let color_glyphs = font_instances
@@ -2237,11 +2251,13 @@ impl ParleyTextSystem {
                         .color_glyphs()?;
                     glyph_run
                         .positioned_glyphs()
-                        .map(|glyph| {
+                        .zip(indices)
+                        .map(|(glyph, index)| {
                             let id = GlyphId(glyph.id);
                             ShapedGlyph {
                                 id,
                                 position: point(px(glyph.x) - line_x, px(glyph.y - baseline)),
+                                index,
                                 is_emoji: color_glyphs
                                     .available_kinds(id)
                                     .any(|kind| self.color_glyph_formats.contains(&kind)),
