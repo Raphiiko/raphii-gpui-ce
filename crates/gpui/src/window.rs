@@ -4543,7 +4543,13 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
-        let element_bounds = self.cover_bounds(bounds);
+        // Fills round to the pixel grid. An inset shadow has to end on the same pixels.
+        let snap = if inset {
+            Self::snap_bounds
+        } else {
+            Self::cover_bounds
+        };
+        let element_bounds = snap(self, bounds);
         let element_corner_radii = corner_radii.scale(scale_factor);
         let corner_smoothing = corner_smoothing.clamp(0.0, 1.0);
 
@@ -4566,7 +4572,7 @@ impl Window {
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
-                bounds: self.cover_bounds(shadow_bounds),
+                bounds: snap(self, shadow_bounds),
                 content_mask,
                 corner_radii: shadow_radii.scale(scale_factor),
                 color: shadow.color,
